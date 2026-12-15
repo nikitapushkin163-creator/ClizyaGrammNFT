@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{db}/documents {
+  function ok() { return request.auth != null && 'login' in request.auth.token; }
+  function me() { return request.auth.token.login; }
+  function mine(u) { return ok() && me() == u; }
+  function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+  function inId(id) { return ok() && id.split('__').size() == 2 && me() in id.split('__'); }
+  function inDm(id) { return ok() && (exists(/databases/$(db)/documents/dms/$(id))
+    ? me() in get(/databases/$(db)/documents/dms/$(id)).data.members : inId(id)); }
+  function newMsg() { return ok() && request.resource.data.from == me() && !('gift' in request.resource.data); }
+  function ownMsg() { return ok() && resource.data.from == me(); }
+
+  match /accounts/{u} {
+    allow read: if true;
+    allow update: if mine(u) && !changed().hasAny(['uname','uid','authUid','guest','gifts']);
+  }
+  match /messages/{m} {
+    allow read: if true;
+    allow create: if newMsg();
+    allow update: if ownMsg() && changed().hasOnly(['text','edited']);
+    allow delete: if ownMsg();
+  }
+  match /dms/{id} {
+    allow get: if ok() && (resource == null ? inId(id) : me() in resource.data.members);
+    allow list: if ok() && me() in resource.data.members;
+    allow create: if ok() && me() in request.resource.data.members && request.resource.data.members.size() == 2
+      && (id == request.resource.data.members[0] + '__' + request.resource.data.members[1]
+       || id == request.resource.data.members[1] + '__' + request.resource.data.members[0]);
+    allow update: if ok() && me() in resource.data.members && !changed().hasAny(['members']);
+    match /msgs/{m} {
+      allow read: if inDm(id);
+      allow create: if inDm(id) && newMsg();
+      allow update: if inDm(id) && ownMsg() && changed().hasOnly(['text','edited']);
+      allow delete: if inDm(id) && ownMsg();
+    }
+  }
+  match /groups/{g} {
+    function member() { return ok() && me() in get(/databases/$(db)/documents/groups/$(g)).data.members; }
+    allow read: if ok() && me() in resource.data.members;
+    match /msgs/{m} {
+      allow read: if member();
+      allow create: if member() && newMsg();
+      allow update: if member() && ownMsg() && changed().hasOnly(['text','edited']);
+      allow delete: if member() && ownMsg();
+    }
+  }
+  match /favs/{u}/items/{i} { allow read, write: if mine(u); }
+  match /looks/{u} { allow read, write: if mine(u); }
+  match /userdata/{u} { allow read: if ok(); allow write: if mine(u); }
+  match /stickerpacks/{p} {
+    allow read: if true;
+    allow create: if ok() && request.resource.data.owner == me();
+    allow update, delete: if ok() && resource.data.owner == me();
+    match /items/{i} {
+      allow read: if true;
+      allow write: if ok() && getAfter(/databases/$(db)/documents/stickerpacks/$(p)).data.owner == me()
+        || ok() && get(/databases/$(db)/documents/stickerpacks/$(p)).data.owner == me();
+    }
+  }
+  match /wallets/{u} {
+    allow read: if mine(u);
+    match /tx/{t} { allow read: if mine(u); }
+  }
+  // creds, promos, limits — только сервер
+ }
+}
